@@ -44,10 +44,39 @@ def plan_rules():
 
 class Calendar(unittest.TestCase):
     def test_holidays_match_the_published_list(self):
-        self.assertEqual(sorted(alerts.NYSE_HOLIDAYS), NYSE_2026 + NYSE_2027)
-        self.assertEqual(sorted(alerts.NYSE_EARLY_CLOSE), EARLY)
+        def years(table):
+            return sorted(d for d in table if d[:4] in ("2026", "2027"))
+        self.assertEqual(years(alerts.NYSE_HOLIDAYS), NYSE_2026 + NYSE_2027)
+        self.assertEqual(years(alerts.NYSE_EARLY_CLOSE), EARLY)
         for d in list(alerts.NYSE_HOLIDAYS) + list(alerts.NYSE_EARLY_CLOSE):
             self.assertLess(datetime.date.fromisoformat(d).weekday(), 5, d)
+        self.assertFalse(set(alerts.NYSE_HOLIDAYS) & set(alerts.NYSE_EARLY_CLOSE))
+
+    def test_other_years_match_nyse(self):
+        # NYSE's published calendars: Saturday New Year's Days (2022, 2028) are not made up,
+        # Juneteenth starts in 2022, and 2025 had an unscheduled day of mourning.
+        published = {
+            "2022": (["01-17", "02-21", "04-15", "05-30", "06-20", "07-04", "09-05", "11-24", "12-26"],
+                     ["11-25"]),
+            "2023": (["01-02", "01-16", "02-20", "04-07", "05-29", "06-19", "07-04", "09-04", "11-23", "12-25"],
+                     ["07-03", "11-24"]),
+            "2024": (["01-01", "01-15", "02-19", "03-29", "05-27", "06-19", "07-04", "09-02", "11-28", "12-25"],
+                     ["07-03", "11-29", "12-24"]),
+            "2025": (["01-01", "01-09", "01-20", "02-17", "04-18", "05-26", "06-19", "07-04", "09-01", "11-27",
+                      "12-25"], ["07-03", "11-28", "12-24"]),
+            "2028": (["01-17", "02-21", "04-14", "05-29", "06-19", "07-04", "09-04", "11-23", "12-25"],
+                     ["07-03", "11-24"]),
+        }
+        for y, (hol, early) in published.items():
+            self.assertEqual(sorted(d[5:] for d in alerts.NYSE_HOLIDAYS if d[:4] == y), hol, y)
+            self.assertEqual(sorted(d[5:] for d in alerts.NYSE_EARLY_CLOSE if d[:4] == y), early, y)
+
+    def test_every_script_has_the_same_calendar(self):
+        for folder, name in (("trader-entry", "entry"), ("trader-exit", "exit"), ("trader-risk", "check"),
+                             ("trader-scanner", "scan"), ("trader-timemachine", "timemachine")):
+            m = load(folder, name)
+            self.assertEqual(m.NYSE_HOLIDAYS, alerts.NYSE_HOLIDAYS, folder)
+            self.assertEqual(m.NYSE_EARLY_CLOSE, alerts.NYSE_EARLY_CLOSE, folder)
 
     def test_daylight_saving_switches(self):
         self.assertEqual(alerts.eastern_offset(DT(2026, 3, 8, 6, 59)), -5)
@@ -83,7 +112,8 @@ class Calendar(unittest.TestCase):
         self.assertEqual(xmas["next_open"], "2027-12-27 09:30")
         self.assertTrue(alerts.market_status(ny("2027-12-31T10:00"))["open"])
         self.assertEqual(alerts.market_status(ny("2026-10-17T10:00"))["reason"], "weekend")
-        self.assertFalse(alerts.market_status(ny("2028-03-01T10:00"))["calendar_known"])
+        self.assertTrue(alerts.market_status(ny("2028-03-01T10:00"))["calendar_known"])
+        self.assertFalse(alerts.market_status(ny("2100-03-01T10:00"))["calendar_known"])
 
 
 class Quotes(unittest.TestCase):

@@ -6,7 +6,7 @@ description: >-
   by close" at your flat-by time), plus above / below / stop / target levels,
   percent moves from the previous close, any time of day, and the NYSE
   opening bell, each ringing once so you are not spammed. Knows NYSE hours
-  with the 2026 and 2027 holidays and 1:00 p.m. early closes, works out New
+  with its holidays and 1:00 p.m. early closes (2022 to 2099, by NYSE's rules), works out New
   York time itself, fetches free delayed quotes (Yahoo chart JSON, Stooq
   CSV) one ticker at a time, and writes trader/prices.json for sizing and the
   risk check. Use when the user says "alert me when", "tell me if TSLA hits",
@@ -98,8 +98,11 @@ on these holidays, from nyse.com/markets/hours-calendars (read 2026-10-13):
   Dec 24 (Christmas observed). Early close 1:00 p.m. on Nov 26.
 
 Daylight saving time is worked out in the tool, so it needs no time zone
-files and ignores the computer's own zone. For any other year it says the
-holiday list is unknown.
+files and ignores the computer's own zone. Holidays and early closes for 2022
+to 2099 are worked out from NYSE's rules, which match the dates above; an
+unscheduled closure (a national day of mourning) must be added to
+NYSE_SPECIAL_CLOSURES by hand. For any other year it says the holiday list is
+unknown.
 
 ## Steps
 

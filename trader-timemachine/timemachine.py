@@ -96,11 +96,69 @@ STRONG = 0.15
 MANY_NEITHER = 0.40
 EPOCH = datetime.datetime(1970, 1, 1)
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-NYSE_EARLY_CLOSE = {  # 1:00 p.m. ET, from https://www.nyse.com/markets/hours-calendars (read 2026-10-13)
-    "2026-11-27": "day after Thanksgiving",
-    "2026-12-24": "Christmas Eve",
-    "2027-11-26": "day after Thanksgiving",
+# NYSE calendar, worked out from NYSE's holiday rules (Rule 7.2) rather than a list that runs
+# out: a holiday on a Saturday closes the Friday before, on a Sunday the Monday after, except
+# New Year's Day on a Saturday, which is not made up. 1:00 p.m. early closes: the day after
+# Thanksgiving, and July 3 and December 24 when they fall Monday to Thursday. Unscheduled
+# closures (a national day of mourning) cannot be predicted: add them to NYSE_SPECIAL_CLOSURES
+# when NYSE announces one. Checked against https://www.nyse.com/markets/hours-calendars.
+# The same block is in every script of this pack that needs the calendar; keep them identical.
+NYSE_SPECIAL_CLOSURES = {
+    "2025-01-09": "National Day of Mourning for President Jimmy Carter",
 }
+CALENDAR_YEARS = tuple(range(2022, 2100))
+
+
+def _nyse_calendar(years):
+    D, td = datetime.date, datetime.timedelta
+
+    def nth(y, m, wd, n):
+        """The n-th weekday wd (Monday 0) of the month; n = -1 is the last."""
+        if n > 0:
+            first = D(y, m, 1)
+            return first + td(days=(wd - first.weekday()) % 7 + 7 * (n - 1))
+        last = (D(y + 1, 1, 1) if m == 12 else D(y, m + 1, 1)) - td(days=1)
+        return last - td(days=(last.weekday() - wd) % 7)
+
+    def easter(y):
+        """Western Easter Sunday (anonymous Gregorian algorithm)."""
+        a, b, c = y % 19, y // 100, y % 100
+        h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+        l = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+        m = (a + 11 * h + 22 * l) // 451
+        return D(y, (h + l - 7 * m + 114) // 31, (h + l - 7 * m + 114) % 31 + 1)
+
+    holidays, early = {}, {}
+
+    def add(d, name, make_up=True):
+        if d.weekday() == 5 and not make_up:
+            return
+        o = d - td(days=1) if d.weekday() == 5 else d + td(days=1) if d.weekday() == 6 else d
+        holidays[o.isoformat()] = name + (" (observed)" if o != d else "")
+
+    for y in years:
+        add(D(y, 1, 1), "New Year's Day", make_up=False)
+        add(nth(y, 1, 0, 3), "Martin Luther King, Jr. Day")
+        add(nth(y, 2, 0, 3), "Washington's Birthday")
+        add(easter(y) - td(days=2), "Good Friday")
+        add(nth(y, 5, 0, -1), "Memorial Day")
+        if y >= 2022:
+            add(D(y, 6, 19), "Juneteenth National Independence Day")
+        add(D(y, 7, 4), "Independence Day")
+        add(nth(y, 9, 0, 1), "Labor Day")
+        thanksgiving = nth(y, 11, 3, 4)
+        add(thanksgiving, "Thanksgiving Day")
+        add(D(y, 12, 25), "Christmas Day")
+        early[(thanksgiving + td(days=1)).isoformat()] = "day after Thanksgiving"
+        if D(y, 7, 3).weekday() <= 3:
+            early[D(y, 7, 3).isoformat()] = "day before Independence Day"
+        if D(y, 12, 24).weekday() <= 3:
+            early[D(y, 12, 24).isoformat()] = "Christmas Eve"
+    holidays.update(NYSE_SPECIAL_CLOSURES)
+    return holidays, {d: n for d, n in early.items() if d not in holidays}
+
+
+NYSE_HOLIDAYS, NYSE_EARLY_CLOSE = _nyse_calendar(CALENDAR_YEARS)
 EARLY_MIN = 13 * 60
 
 
