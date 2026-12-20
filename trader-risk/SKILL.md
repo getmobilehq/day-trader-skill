@@ -53,6 +53,10 @@ short. An **exit** only reduces what you already hold. Getting out must
 always be possible, so an exit is checked for format, asset and short sales
 only. Every other rule (day limits, entry window, loss, reward:risk, blocked
 list, size, duplicates) turns into a warning for an exit, never a BLOCK.
+What you hold is `trader/portfolio.json`, or, if that has not caught up, the
+shares trader-broker logged as placed today (buys minus sells). A sell covered
+only by the log passes as an exit with a warning: confirm the position with
+`get_open_position` first, since if that buy never filled the sell opens a short.
 
 ## The checks
 
@@ -84,7 +88,10 @@ How the numbers work:
   market order, the HIGHER of the plan's entry and a fresh price from
   `trader/prices.json` (under 15 minutes old). A plan written at 10:15 cannot
   understate the risk at 10:55 after the price ran up. An older price is not
-  used, and it says so.
+  used, and it says so. The plan's entry stands in on its own only for 15
+  minutes after the plan's `entry_time`; after that a market entry with no
+  fresh price is BLOCKED ("price: ...") until you refresh it with
+  `alerts.py quote SYM --write`, because a market order fills at the market.
 - **Daily loss** counts the full max loss of every entry placed today, win or
   lose, as trader-broker logged it. Three full-size trades use up a $150 day.
 - **The window** is New York time, worked out in the tool (daylight saving

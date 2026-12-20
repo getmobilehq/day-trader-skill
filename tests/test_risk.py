@@ -25,6 +25,9 @@ V1 = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 25, "max_order_
       "max_trades_per_day": "off", "max_daily_loss_usd": "off", "max_loss_per_trade_usd": "off", "min_reward_risk": 0}
 
 
+LIVE = {"TSLA": 364.18}   # a price with no time: counts as fresh
+
+
 def at(text):
     return check.parse_now(text)
 
@@ -53,7 +56,7 @@ def bracket(sym, qty, entry, stop, target):
     return {"symbol": sym, "side": "buy", "qty": str(qty), "type": "market", "time_in_force": "day",
             "order_class": "bracket", "take_profit_limit_price": "%.2f" % target,
             "stop_loss_stop_price": "%.2f" % stop,
-            "plan": {"entry": entry, "stop": stop, "target": target}}
+            "plan": {"entry": entry, "stop": stop, "target": target, "entry_time": "10:15 AM"}}
 
 
 def v1_orders():
@@ -137,14 +140,14 @@ class TheReel(unittest.TestCase):
 
 
 class DayTradeChecks(unittest.TestCase):
-    def one(self, order, now=NOW, **over):
-        return check.check([order], cfg(**over), now=at(now))
+    def one(self, order, now=NOW, prices=None, **over):
+        return check.check([order], cfg(**over), prices=prices, now=at(now))
 
     def test_a_stop_is_required(self):
         o = tsla()
         for k in ("order_class", "take_profit_limit_price", "stop_loss_stop_price", "plan"):
             o.pop(k)
-        o["plan"] = {"entry": 364.18}
+        o["plan"] = {"entry": 364.18, "entry_time": "10:15 AM"}
         res = self.one(o)
         self.assertIn("stop: no stop", reasons(res))
         res = self.one(o, require_stop=False, min_reward_risk=0)
@@ -178,12 +181,17 @@ class DayTradeChecks(unittest.TestCase):
         self.assertIn("loss: 8 shares x 8.16 risk a share = $65.28", reasons(res))
 
     def test_a_stale_or_future_price_is_not_used(self):
-        for now in ("2026-10-19 11:30", "2026-10-19 10:15"):
-            res = check.check([tsla()], cfg(), prices={"TSLA": 366.475}, now=at(now),
-                              price_times={"TSLA": QUOTE_TIME})
-            self.assertEqual(verdicts(res), ["PASS"], now)
-            self.assertEqual(res["results"][0]["entry_ref"], 364.18)
-            self.assertIn("older than 15 minutes", warnings(res))
+        # 10:15: the quote is from the future, so the plan's own fresh entry is the price
+        res = check.check([tsla()], cfg(), prices={"TSLA": 366.475}, now=at("2026-10-19 10:15"),
+                          price_times={"TSLA": QUOTE_TIME})
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertEqual(res["results"][0]["entry_ref"], 364.18)
+        self.assertIn("older than 15 minutes", warnings(res))
+        # 11:30: the quote and the plan are both stale, so the max loss cannot be measured
+        res = check.check([tsla()], cfg(), prices={"TSLA": 366.475}, now=at("2026-10-19 11:30"),
+                          price_times={"TSLA": QUOTE_TIME})
+        self.assertEqual(verdicts(res), ["BLOCK"])
+        self.assertIn("price: the max loss is measured from the plan's entry 364.18 from 10:15 AM", reasons(res))
 
     def test_a_lower_price_does_not_shrink_the_risk(self):
         res = check.check([tsla()], cfg(), prices={"TSLA": 360.00}, now=at(NOW))
@@ -239,9 +247,9 @@ class DayTradeChecks(unittest.TestCase):
             self.assertIn("window: " + want, reasons(res), now)
         for now in ("2026-10-19 09:45", "2026-10-19 15:30", "2026-11-27 12:30", "2026-11-02T15:15:00Z",
                     "2026-10-30T14:40:00Z", "2026-03-09T13:50:00Z"):
-            self.assertEqual(verdicts(self.one(tsla(), now=now)), ["PASS"], now)
-        self.assertIn("early close", " ".join(self.one(tsla(), now="2026-11-27 12:30")["warnings"]))
-        res = self.one(tsla(), now="2026-10-17 10:15", no_entries_before=None, no_entries_after=None)
+            self.assertEqual(verdicts(self.one(tsla(), now=now, prices=LIVE)), ["PASS"], now)
+        self.assertIn("early close", " ".join(self.one(tsla(), now="2026-11-27 12:30", prices=LIVE)["warnings"]))
+        res = self.one(tsla(), now="2026-10-17 10:15", prices=LIVE, no_entries_before=None, no_entries_after=None)
         self.assertEqual(verdicts(res), ["PASS"])
         with self.assertRaises(check.RiskError):
             self.one(tsla(), no_entries_before="9.45am")
@@ -271,7 +279,7 @@ class DayTradeChecks(unittest.TestCase):
     def test_a_short_entry_when_allowed(self):
         short = {"symbol": "TSLA", "side": "sell", "qty": "8", "type": "market", "time_in_force": "day",
                  "order_class": "bracket", "take_profit_limit_price": "358.32", "stop_loss_stop_price": "370.04",
-                 "plan": {"entry": 364.18}}
+                 "plan": {"entry": 364.18, "entry_time": "10:15 AM"}}
         res = self.one(short)
         self.assertIn("short: selling more TSLA than you hold", reasons(res))
         res = self.one(short, allow_short=True)
@@ -335,6 +343,68 @@ class LimitsFailClosed(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("max_loss_per_trade_usd is 0", err.getvalue())
             self.assertFalse(os.path.exists(out))
+
+
+class StalePlanPrice(unittest.TestCase):
+    """A market entry is measured from the plan's entry only while that price is fresh."""
+
+    def test_a_plan_hours_old_with_no_price_is_blocked(self):
+        res = check.check([tsla()], cfg(), now=at("2026-10-19 14:00"))
+        self.assertEqual(verdicts(res), ["BLOCK"])
+        self.assertIn("there is no fresh TSLA price", reasons(res))
+
+    def test_a_fresh_quote_hours_later_is_used(self):
+        quote_at = check.parse_now("2026-10-19 13:55")
+        res = check.check([tsla()], cfg(min_reward_risk=0.5), prices={"TSLA": 364.50}, price_times={"TSLA": quote_at},
+                          now=at("2026-10-19 14:00"))
+        r = res["results"][0]
+        self.assertEqual((r["verdict"], r["entry_ref_from"]), ("PASS", "price"), r["reasons"])
+
+    def test_a_plan_with_no_entry_time_needs_a_price(self):
+        o = tsla()
+        o["plan"] = {k: v for k, v in o["plan"].items() if k != "entry_time"}
+        self.assertIn("the plan has no entry_time", reasons(check.check([o], cfg(), now=at(NOW))))
+
+    def test_the_plan_stands_in_for_15_minutes(self):
+        self.assertEqual(verdicts(check.check([tsla()], cfg(), now=at("2026-10-19 10:30"))), ["PASS"])
+        self.assertEqual(verdicts(check.check([tsla()], cfg(), now=at("2026-10-19 10:31"))), ["BLOCK"])
+
+    def test_a_limit_order_is_measured_from_its_limit(self):
+        o = tsla(type="limit", limit_price="364.18")
+        self.assertEqual(verdicts(check.check([o], cfg(), now=at("2026-10-19 14:00"))), ["PASS"])
+
+
+class UnrecordedFill(unittest.TestCase):
+    """The flat-by sell is not trapped because the entry's fill never reached portfolio.json."""
+    PF = {"cash": 5000, "positions": []}
+    SELL = {"symbol": "TSLA", "side": "sell", "qty": "8", "type": "market", "time_in_force": "day"}
+
+    def bought(self, qty="8", **kw):
+        return dict(placed("TSLA", kind="entry", **kw), qty=qty)
+
+    def test_a_sell_covered_by_todays_logged_buy_is_an_exit(self):
+        st = {"orders": [self.bought()]}
+        res = check.check([self.SELL], cfg(), portfolio=self.PF, state=st, now=at("2026-10-19 15:55"))
+        r = res["results"][0]
+        self.assertEqual((r["verdict"], r["kind"]), ("PASS", "exit"), r["reasons"])
+        self.assertIn("if that buy never filled, this sell opens a short", warnings(res))
+
+    def test_more_than_was_bought_is_still_a_short(self):
+        st = {"orders": [self.bought()]}
+        res = check.check([dict(self.SELL, qty="9")], cfg(), portfolio=self.PF, state=st,
+                          now=at("2026-10-19 15:55"))
+        self.assertIn("short: selling more TSLA than you hold", reasons(res))
+
+    def test_a_buy_already_sold_does_not_count_twice(self):
+        st = {"orders": [self.bought(), dict(placed("TSLA", side="sell", kind="exit", max_loss=None), qty="8")]}
+        res = check.check([self.SELL], cfg(), portfolio=self.PF, state=st, now=at("2026-10-19 15:55"))
+        self.assertIn("short: selling more TSLA than you hold", reasons(res))
+
+    def test_yesterdays_or_unplaced_buys_do_not_count(self):
+        for rec in (self.bought(day="2026-10-16"), self.bought(status="approved"), self.bought(status="failed")):
+            res = check.check([self.SELL], cfg(), portfolio=self.PF, state={"orders": [rec]},
+                              now=at("2026-10-19 15:55"))
+            self.assertEqual(verdicts(res), ["BLOCK"], rec)
 
 
 class Exits(unittest.TestCase):
@@ -511,8 +581,12 @@ class Cli(unittest.TestCase):
             with redirect_stdout(buf):
                 self.assertEqual(check.main(base + ["--now", "2026-10-19 10:55"]), 1)
             self.assertIn("8 shares x 8.16 risk a share = $65.28", buf.getvalue())
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(check.main(base + ["--now", "2026-10-19 11:30"]), 1)
+            self.assertIn("there is no fresh TSLA price", buf.getvalue())
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(check.main(base + ["--now", "2026-10-19 11:30"]), 0)
+                self.assertEqual(check.main(base + ["--now", "2026-10-19 10:20"]), 0)
 
     def test_v1_orders_with_a_v1_config_file(self):
         with tempfile.TemporaryDirectory() as d:

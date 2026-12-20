@@ -42,7 +42,9 @@ What blocks an entry (on top):
   loss          qty x (entry - stop) over max_loss_per_trade_usd. The entry is
                 the limit price for a limit order, else the HIGHER of the plan's
                 entry and a fresh price (under 15 minutes old), so a stale plan
-                cannot understate the risk
+                cannot understate the risk. With no fresh price, the plan's entry
+                counts only within 15 minutes of its entry_time; after that a
+                market entry is blocked until the price is refreshed
   reward:risk   (target - entry) / (entry - stop) under min_reward_risk
   daily loss    the max losses at the stops of today's entries plus this one
                 over max_daily_loss_usd (win or lose, each counts in full)
@@ -373,6 +375,44 @@ def placed_today(state, today):
     return out
 
 
+def bought_today(state, today, sym):
+    """Shares of sym trader-broker logged as placed today, buys minus sells. A day trade's
+    shares are held from the entry's fill to the flat-by sell, whether or not the fill made
+    it into trader/portfolio.json yet."""
+    net = 0.0
+    for rec in placed_today(state, today):
+        if str(rec.get("symbol", "")).upper() != sym:
+            continue
+        q = _f(rec.get("qty"))
+        side = str(rec.get("side", "")).lower()
+        if q is None or side not in ("buy", "sell"):
+            continue
+        net += q if side == "buy" else -q
+    return max(net, 0.0)
+
+
+CLOCK = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*([AaPp][Mm])?\s*$")
+
+
+def plan_time_et(plan, today):
+    """The New York time the plan's entry price was taken (its date and entry_time), or None."""
+    m = CLOCK.match(str(plan.get("entry_time") or ""))
+    if not m:
+        return None
+    h, mi, ap = int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower()
+    if ap == "pm" and h != 12:
+        h += 12
+    elif ap == "am" and h == 12:
+        h = 0
+    if h > 23 or mi > 59:
+        return None
+    try:
+        d = datetime.date.fromisoformat(str(plan.get("date") or today))
+    except ValueError:
+        return None
+    return datetime.datetime(d.year, d.month, d.day, h, mi)
+
+
 def day_trades(state, today):
     """Day trades in the last 5 business days: a (day, symbol) with both a buy
     and a sell placed or filled that day. An entry placed today counts too: it
@@ -531,6 +571,18 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         if plan_entry and live is None and sym in prices and price_times is not None and typ == "market":
             warns.append("the %s price in trader/prices.json is older than %d minutes: not used"
                          % (sym, FRESH_MINUTES))
+        stale_plan = None
+        if ref_from == "plan" and live is None:
+            # A market order fills at the market, not at the plan's entry. The plan's price stands
+            # in only while it is fresh; after that the max loss needs a fresh price.
+            taken = plan_time_et(plan, today)
+            age = (now_et - taken).total_seconds() / 60.0 if taken else None
+            if age is None or not -1 <= age <= FRESH_MINUTES:
+                stale_plan = ("price: the max loss is measured from the plan's entry %s%s, and there is no fresh %s "
+                              "price (under %d minutes old). A market order fills at the market, so refresh it "
+                              "(trader-alerts: alerts.py quote %s --write) and check again"
+                              % (_p(plan_entry), (" from %s" % plan["entry_time"]) if taken else
+                                 " (the plan has no entry_time)", sym, FRESH_MINUTES, sym))
         q = _f(qty)
         if notional is not None and _f(notional):
             value = _f(notional)
@@ -549,6 +601,15 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 exiting = value <= held_value + CENT
         elif side == "buy" and held < -1e-9 and q is not None:
             exiting = q <= -held + 1e-9
+        if side == "sell" and not exiting and q is not None and sym:
+            # The flat-by sell must not be trapped because a fill was not recorded yet.
+            logged = bought_today(state, today, sym)
+            if logged > 1e-9 and q <= max(held, logged) + 1e-9:
+                exiting = True
+                warns.append("trader/portfolio.json shows %s %s shares, but trader-broker placed a buy of %s today, "
+                             "so this sell counts as closing it. Check get_open_position %s first: if that buy "
+                             "never filled, this sell opens a short. Then record the fill (ticket.py result or fill)"
+                             % (_num(held), sym, _num(logged), sym))
         kind = "exit" if exiting else "entry"
         if kind == "entry" and value is None and q:
             later.append("price: no price for %s to size a %s-share order; add it to "
@@ -682,6 +743,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                          "your limit is %d a day" % (count_today, passed_so_far, cap_n))
         seen.add(key)
 
+        if stale_plan:
+            later.append(stale_plan)
         if kind == "entry":
             reasons.extend(later)
         else:
