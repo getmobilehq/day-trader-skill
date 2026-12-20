@@ -145,6 +145,17 @@ class TheReel(unittest.TestCase):
 
 
 class PlanRules(unittest.TestCase):
+    def test_a_zero_or_null_cap_is_refused_not_ignored(self):
+        for key in ("max_loss_per_trade_usd", "max_position_pct", "max_order_usd"):
+            for bad in (0, None, -1):
+                with self.assertRaises(size.SizeError, msg="%s=%r" % (key, bad)):
+                    size.size_trade(plan(), cfg(**{key: bad}), today=TODAY)
+
+    def test_off_drops_that_cap(self):
+        s = size.size_trade(plan(), cfg(max_loss_per_trade_usd="off"), today=TODAY)
+        self.assertNotIn("max loss", [l["name"] for l in s["limits"]])
+        self.assertGreater(s["qty"], 8)
+
     def test_zero_shares_is_a_plain_refusal(self):
         s = size.size_trade(plan(stop=300.0), cfg(), today=TODAY)
         self.assertEqual(s["qty"], 0)

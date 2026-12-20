@@ -91,6 +91,10 @@ How the numbers work:
   included), never from the computer's clock zone. Weekends and NYSE holidays
   are closed. On a 1:00 p.m. early close the window ends 3 hours earlier too.
   Set both `no_entries_*` to null to switch the window off.
+- **Caps fail closed.** `max_loss_per_trade_usd`, `max_daily_loss_usd`, `max_order_usd`,
+  `max_position_pct`, `max_trades_per_day` and `max_orders_per_day` must each be a positive number
+  (whole numbers for the two counts) or `"off"`. Anything else (`0`, `null`, negative) stops
+  check.py with an error and records no verdict, so no order can pass on a broken limit.
 - **pdt_guard** (off by default) counts a day trade as a symbol bought and
   sold on the same day in the log, plus any entry placed today (it is meant
   to be flat by the close). FINRA removed the $25,000 pattern-day-trader

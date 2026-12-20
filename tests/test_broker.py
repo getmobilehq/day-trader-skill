@@ -66,6 +66,13 @@ class ExplicitYes(unittest.TestCase):
         for r in ("yes 9", "yes 10 TSLA", "yes but stop at 357", "yes, stop 358.32", "yes AAPL", "sure"):
             self.assertFalse(self.yes(r, o, ["TSLA", "AAPL"]), r)
 
+    def test_one_right_number_does_not_carry_a_wrong_one(self):
+        o = tsla()
+        self.assertTrue(self.yes("yes 8 TSLA, max loss 46.88", o, ["TSLA"]))
+        for r in ("yes 80 TSLA, max loss 46.88", "yes 8 TSLA, max loss 99",
+                  "yes 358.32 and 46.88 and 12"):
+            self.assertFalse(self.yes(r, o, ["TSLA"]), r)
+
 
 class TicketShape(unittest.TestCase):
     def test_tool_input_is_the_alpaca_call(self):

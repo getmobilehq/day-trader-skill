@@ -282,6 +282,32 @@ def _f(x):
         return None
 
 
+LIMIT_KEYS = ("max_loss_per_trade_usd", "max_daily_loss_usd", "max_order_usd", "max_position_pct",
+              "max_trades_per_day", "max_orders_per_day")
+COUNT_KEYS = ("max_trades_per_day", "max_orders_per_day")
+
+
+def limit_value(c, key):
+    """A cap from the config: a positive number, or None when the config says "off".
+
+    0, null, negatives and anything else are refused rather than read as "no limit", so
+    writing 0 to mean "risk nothing" (or a typo) can never switch a cap off."""
+    v = c.get(key)
+    if isinstance(v, str) and v.strip().lower() == "off":
+        return None
+    n = None if isinstance(v, bool) else _f(v)
+    if n is None or not (0 < n < float("inf")):
+        raise RiskError('%s is %s in the config: set a positive number, or "off" to switch it off'
+                        % (key, json.dumps(v)))
+    if key in COUNT_KEYS and n != int(n):
+        raise RiskError("%s is %s in the config: it counts orders, so set a whole number" % (key, json.dumps(v)))
+    return n
+
+
+def caps_from(c):
+    return {k: limit_value(c, k) for k in LIMIT_KEYS}
+
+
 def money(x):
     return "$" + "{:,.2f}".format(float(x)).replace(".00", "")
 
@@ -377,6 +403,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     price_times  {SYM: naive UTC time of that price}; None = every price counts as fresh"""
     c = dict(DEFAULTS)
     c.update(cfg or {})
+    caps = caps_from(c)
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
     now_utc = now or parse_now(None)
     now_et = to_eastern(now_utc)
@@ -534,9 +561,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             if value < float(c.get("min_order_usd") or 0) - CENT:
                 later.append("size: %s is under your %s minimum order"
                              % (money(value), money(c["min_order_usd"])))
-            if c.get("max_order_usd") and value > float(c["max_order_usd"]) + CENT:
+            if caps["max_order_usd"] and value > caps["max_order_usd"] + CENT:
                 later.append("size: %s is over your %s max order"
-                             % (money(value), money(c["max_order_usd"])))
+                             % (money(value), money(caps["max_order_usd"])))
 
         # account effects, simulated in order
         cash = acct["cash"]
@@ -551,11 +578,11 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 later.append("cash: leaves %s cash, under your %s%% buffer of %s"
                              % (money(max(after_cash, 0)), _pct(c["cash_buffer_pct"]), money(buffer_usd)))
             pos_after = held_value + value
-            limit = total * float(c.get("max_position_pct") or 100) / 100.0
-            if total > 0 and pos_after > limit + CENT:
+            cap_pct = caps["max_position_pct"]
+            if cap_pct and total > 0 and pos_after > total * cap_pct / 100.0 + CENT:
                 later.append("position: %s would be %s, %.1f%% of the %s account, over your %s%% cap"
                              % (sym, money(pos_after), 100.0 * pos_after / total, money(total),
-                                _pct(c["max_position_pct"])))
+                                _pct(cap_pct)))
         if side == "sell" and sym and kind == "entry":
             if q is not None:
                 over = q > held + 1e-9
@@ -595,7 +622,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     risk_ps = risk_c / 100.0
                     shares = q if q is not None else ((value or 0) / ref)
                     max_loss = round(shares * risk_ps, 2)
-                    cap = _f(c.get("max_loss_per_trade_usd"))
+                    cap = caps["max_loss_per_trade_usd"]
                     if cap and max_loss > cap + CENT:
                         later.append("loss: %s shares x %s risk a share = %s at the stop, over your %s max loss "
                                      "per trade" % (_num(shares), _p(risk_ps), money(max_loss), money(cap)))
@@ -612,14 +639,14 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     elif min_rr:
                         later.append("reward:risk: no target to measure it against (min_reward_risk %s)"
                                      % _num(min_rr))
-            daily = _f(c.get("max_daily_loss_usd"))
+            daily = caps["max_daily_loss_usd"]
             if daily and max_loss is not None:
                 used = loss_today + batch_loss
                 if used + max_loss > daily + CENT:
                     later.append("daily loss: %s already at risk today plus %s for this one = %s, over your %s "
                                  "daily loss limit" % (money(used), money(max_loss), money(used + max_loss),
                                                        money(daily)))
-            cap_t = int(c.get("max_trades_per_day") or 0)
+            cap_t = int(caps["max_trades_per_day"] or 0)
             if cap_t and len(entries_today) + batch_entries >= cap_t:
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
                              "is %d a day" % (len(entries_today), batch_entries, cap_t))
@@ -633,8 +660,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                             % (_p(ref), REF_WORDS.get(ref_from, ref_from), _p(stop),
                                _p(target) if target else "none", _p(risk_ps)))
                 info.append("max loss %s%s, reward:risk %s%s"
-                            % (money(max_loss), (" (limit %s)" % money(c["max_loss_per_trade_usd"]))
-                               if _f(c.get("max_loss_per_trade_usd")) else "",
+                            % (money(max_loss), (" (limit %s)" % money(caps["max_loss_per_trade_usd"]))
+                               if caps["max_loss_per_trade_usd"] else "",
                                ("%.2f" % rr) if rr is not None else "n/a",
                                (" (min %s)" % _num(c["min_reward_risk"])) if _f(c.get("min_reward_risk")) else ""))
             if daily or cap_t:
@@ -649,7 +676,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         if key in placed_keys:
             later.append("duplicate: a %s %s was already placed today" % (side, sym))
         passed_so_far = sum(1 for r in results if r["verdict"] == "PASS")
-        cap_n = int(c.get("max_orders_per_day") or 0)
+        cap_n = int(caps["max_orders_per_day"] or 0)
         if cap_n and count_today + passed_so_far >= cap_n:
             later.append("daily limit: %d placed today plus %d passed earlier in this batch, "
                          "your limit is %d a day" % (count_today, passed_so_far, cap_n))

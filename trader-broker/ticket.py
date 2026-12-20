@@ -290,10 +290,13 @@ def parse_yes(reply, order, batch_symbols=()):
         return False, "the reply names %s, but this order is for %s" % (", ".join(sorted(named)), sym)
     nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", raw)]
     if nums:
+        # Every number in the reply must be an amount on this order: one right number must not
+        # carry a wrong one ("yes 80 shares at 364.20" for an order of 8 at 364.20 is not a yes).
         want = amount_numbers(order)
-        if not any(abs(n - w) < 0.005 for n in nums for w in want):
+        wrong = [n for n in nums if not any(abs(n - w) < 0.005 for w in want)]
+        if wrong:
             return False, "the reply says %s, but this order is %s" % (
-                ", ".join(_str_num(n) for n in nums), plain(order))
+                ", ".join(_str_num(n) for n in wrong), plain(order))
     return True, "explicit yes for %s" % plain(order)
 
 

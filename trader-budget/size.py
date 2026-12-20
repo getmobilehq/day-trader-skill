@@ -181,6 +181,33 @@ def _f(x):
         return None
 
 
+LIMIT_KEYS = ("max_loss_per_trade_usd", "max_daily_loss_usd", "max_order_usd", "max_position_pct",
+              "max_trades_per_day", "max_orders_per_day")
+COUNT_KEYS = ("max_trades_per_day", "max_orders_per_day")
+
+
+def limit_value(c, key, default=None):
+    """A cap from the config: a positive number, or None when the config says "off".
+
+    0, null, negatives and anything else are refused rather than read as "no limit", so
+    writing 0 to mean "risk nothing" (or a typo) can never switch a cap off. Same rule as
+    trader-risk/check.py."""
+    v = c.get(key, default)
+    if isinstance(v, str) and v.strip().lower() == "off":
+        return None
+    n = None if isinstance(v, bool) else _f(v)
+    if n is None or not (0 < n < float("inf")):
+        raise SizeError('%s is %s in the config: set a positive number, or "off" to switch it off'
+                        % (key, json.dumps(v)))
+    if key in COUNT_KEYS and n != int(n):
+        raise SizeError("%s is %s in the config: it counts orders, so set a whole number" % (key, json.dumps(v)))
+    return n
+
+
+def caps_from(c):
+    return {k: limit_value(c, k) for k in LIMIT_KEYS}
+
+
 def parse_weights(data):
     """Accept a weights file, a {ticker: weight} dict or a list of rows.
 
@@ -311,6 +338,7 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     today  New York date (YYYY-MM-DD); a plan for another day is refused"""
     c = dict(DEFAULTS)
     c.update(cfg or {})
+    caps = caps_from(c)
     if not isinstance(plan, dict):
         raise SizeError("the plan is not a JSON object")
     sym = str(plan.get("symbol") or "").strip().upper()
@@ -364,16 +392,16 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     available = max(round(available, 2), 0.0)
 
     limits = []
-    max_loss = _f(c.get("max_loss_per_trade_usd"))
+    max_loss = caps["max_loss_per_trade_usd"]
     if max_loss:
         limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": shares_for(max_loss, risk),
                        "how": "%s max loss / %s risk a share" % (money(max_loss), _price(risk))})
-    cap_pct = _f(c.get("max_position_pct"))
+    cap_pct = caps["max_position_pct"]
     if cap_pct:
         cap = round(budget * cap_pct / 100.0, 2)
         limits.append({"name": "position cap", "usd": cap, "per": ref, "shares": shares_for(cap, ref),
                        "how": "%s%% of %s = %s / %s" % (_num(cap_pct), money(budget), money(cap), _price(ref))})
-    max_order = _f(c.get("max_order_usd"))
+    max_order = caps["max_order_usd"]
     if max_order:
         limits.append({"name": "max order", "usd": max_order, "per": ref, "shares": shares_for(max_order, ref),
                        "how": "%s / %s" % (money(max_order), _price(ref))})
@@ -608,7 +636,9 @@ def size(rows, cfg, budget=None, prices=None, whole=None, cents=False, top=None)
     if budget <= 0:
         raise SizeError("no budget: pass --budget or set \"budget\" in trader/config.json")
     buf_pct = float(cfg.get("cash_buffer_pct", 10))
-    cap_pct = float(cfg.get("max_position_pct", 25))
+    cap_pct = limit_value(cfg, "max_position_pct", 25)
+    if cap_pct is None:   # "off": no stock is held below the whole budget
+        cap_pct = 100.0
     min_order = float(cfg.get("min_order_usd", 5) or 0)
     if not 0 <= buf_pct < 100:
         raise SizeError("cash_buffer_pct must be between 0 and 100")

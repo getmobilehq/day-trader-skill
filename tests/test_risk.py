@@ -22,7 +22,7 @@ QUOTE_TIME = datetime.datetime(2026, 10, 19, 14, 52, 13)   # Yahoo's TSLA quote 
 # v1's rules with every day-trade check switched off: the long-term checks still hold
 V1 = {"budget": 5000, "cash_buffer_pct": 10, "max_position_pct": 25, "max_order_usd": 2000, "min_order_usd": 5,
       "max_orders_per_day": 10, "require_stop": False, "no_entries_before": None, "no_entries_after": None,
-      "max_trades_per_day": 0, "max_daily_loss_usd": 0, "max_loss_per_trade_usd": 0, "min_reward_risk": 0}
+      "max_trades_per_day": "off", "max_daily_loss_usd": "off", "max_loss_per_trade_usd": "off", "min_reward_risk": 0}
 
 
 def at(text):
@@ -299,6 +299,42 @@ class DayTradeChecks(unittest.TestCase):
         self.assertEqual(verdicts(res), ["PASS"])
         res = check.check([dict(lim, type="market", limit_price=None)], v1(), prices=PRICES, today=V1_TODAY)
         self.assertIn("extended hours needs a limit order", reasons(res))
+
+
+class LimitsFailClosed(unittest.TestCase):
+    """A cap is a positive number or "off". 0, null and the like are refused, never read as no limit."""
+    KEYS = ("max_loss_per_trade_usd", "max_daily_loss_usd", "max_order_usd", "max_position_pct",
+            "max_trades_per_day", "max_orders_per_day")
+
+    def test_zero_null_negative_and_junk_are_refused(self):
+        for key in self.KEYS:
+            for bad in (0, None, -50, "", "none", True, float("inf")):
+                with self.assertRaises(check.RiskError, msg="%s=%r" % (key, bad)) as cm:
+                    check.check([tsla()], cfg(**{key: bad}), now=at(NOW))
+                self.assertIn(key, str(cm.exception))
+
+    def test_a_fraction_is_refused_for_the_counts(self):
+        for key in ("max_trades_per_day", "max_orders_per_day"):
+            with self.assertRaises(check.RiskError):
+                check.check([tsla()], cfg(**{key: 0.5}), now=at(NOW))
+
+    def test_off_switches_a_cap_off(self):
+        o = tsla(qty="12")   # 12 x $5.86 = $70.32 at the stop, over the $50 cap
+        self.assertIn("loss:", reasons(check.check([o], cfg(), now=at(NOW))))
+        self.assertNotIn("loss:", reasons(check.check([o], cfg(max_loss_per_trade_usd="off"), now=at(NOW))))
+
+    def test_the_cli_refuses_and_records_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            cp, out, none = os.path.join(d, "config.json"), os.path.join(d, "risk.json"), os.path.join(d, "none")
+            with open(cp, "w") as fh:
+                json.dump(cfg(max_loss_per_trade_usd=0), fh)
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = check.main(["--orders", TSLA_PATH, "--config", cp, "--portfolio", none, "--prices", none,
+                                   "--state", none, "--out", out, "--now", NOW])
+            self.assertEqual(code, 1)
+            self.assertIn("max_loss_per_trade_usd is 0", err.getvalue())
+            self.assertFalse(os.path.exists(out))
 
 
 class Exits(unittest.TestCase):
