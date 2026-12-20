@@ -238,9 +238,11 @@ def window_check(now_et, c):
     if before is not None and t < before:
         return ["window: no new entries before %s New York (it is %s)" % (before.strftime("%H:%M"),
                                                                           t.strftime("%H:%M"))], warns
-    if after is not None and t > after:
-        return ["window: no new entries after %s New York (it is %s)" % (after.strftime("%H:%M"),
-                                                                         t.strftime("%H:%M"))], warns
+    # Compare to the second: 15:30:40 is after a 15:30 cutoff (15:30:00 is the last moment in).
+    exact = now_et.time().replace(microsecond=0)
+    if after is not None and exact > after:
+        return ["window: no new entries after %s New York (it is %s)"
+                % (after.strftime("%H:%M"), exact.strftime("%H:%M:%S" if exact.second else "%H:%M"))], warns
     return [], warns
 
 
@@ -461,7 +463,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                             "the daily loss" % (r.get("side"), r.get("symbol")))
         else:
             loss_today += ml
-    placed_keys = {(str(r.get("symbol", "")).upper(), r.get("side")) for r in done_today}
+    placed_keys = {(str(r.get("symbol", "")).strip().upper(), str(r.get("side", "")).strip().lower())
+                   for r in done_today}
     win_reasons, win_warns = window_check(now_et, c)
     pdt_n, pdt_list = day_trades(state, today) if c.get("pdt_guard") else (0, [])
     seen = set()

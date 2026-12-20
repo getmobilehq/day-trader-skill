@@ -345,6 +345,20 @@ class LimitsFailClosed(unittest.TestCase):
             self.assertFalse(os.path.exists(out))
 
 
+class CutoffAndDuplicates(unittest.TestCase):
+    def test_the_cutoff_counts_seconds(self):
+        ok = check.check([tsla()], cfg(), prices=LIVE, now=at("2026-10-19T19:30:00Z"))
+        self.assertEqual(verdicts(ok), ["PASS"])
+        late = check.check([tsla()], cfg(), prices=LIVE, now=at("2026-10-19T19:30:40Z"))
+        self.assertIn("window: no new entries after 15:30 New York (it is 15:30:40)", reasons(late))
+
+    def test_a_duplicate_is_caught_whatever_the_case(self):
+        for side in ("BUY", "Buy", " buy "):
+            st = {"orders": [placed("TSLA", side=side)]}
+            res = check.check([tsla()], cfg(), state=st, now=at(NOW))
+            self.assertIn("duplicate: a buy TSLA was already placed today", reasons(res), side)
+
+
 class StalePlanPrice(unittest.TestCase):
     """A market entry is measured from the plan's entry only while that price is fresh."""
 
