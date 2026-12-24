@@ -65,7 +65,7 @@ against its source on 2026-10-20 (version 2.4.0).
 1. The user makes an Alpaca account and creates **paper trading** API keys in
    the Alpaca dashboard. Paper keys are separate from live keys.
 2. The user installs `uv` (it provides `uvx`), from docs.astral.sh/uv.
-3. In Claude Desktop: Settings > Developer > Edit Config. That opens
+3. In Claude Desktop: Settings > Desktop app > Extensions > Edit Config. That opens
    `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`,
    Windows: `%APPDATA%\Claude\`). The user adds this block (also in
    `claude_desktop_config.example.json` here) and types their own keys into the file:
