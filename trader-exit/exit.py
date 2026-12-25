@@ -54,7 +54,7 @@ UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakesch
 BACKOFF = 5.0
 HOSTS = ("query2", "query1")
 INTERVALS = {"1m": 60, "5m": 300}
-DEFAULTS = {"flat_by": "15:55", "min_reward_risk": 1.0}
+DEFAULTS = {"flat_by": "15:55", "min_reward_risk": 1.0, "exit_stop": None, "exit_target": None}
 ATR_BARS = 14
 MIN_RISK_PCT = Decimal("0.05")     # risk under 0.05% of the price is inside the spread's noise
 CENT = Decimal("0.01")
@@ -601,14 +601,14 @@ def gather(a):
 def build_plan(a, now_utc):
     info = gather(a)
     cfg = read_config(a.config)
-    stop_text = a.stop
+    stop_text = a.stop or cfg.get("exit_stop")
     if not stop_text:
         if info["setup"] != "orb":
             raise PlanError("a %s setup has no opening-range stop to default to: give --stop price:X, pct:X or atr:K"
                             % info["setup"])
         stop_text = "or-mid"
     stop_rule, stop_param = parse_stop(stop_text)
-    target_rule, target_param = parse_target(a.target or "2R")
+    target_rule, target_param = parse_target(a.target or cfg.get("exit_target") or "2R")
     day = None
     if info["date"]:
         try:

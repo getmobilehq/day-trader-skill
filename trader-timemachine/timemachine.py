@@ -512,10 +512,13 @@ def history_replay(sessions, rule, last, side="buy"):
     target, bar by bar, else the close at --until."""
     long = side == "buy"
     n = rule["or_minutes"] // 5
+    vx = rule.get("min_volume_x")
     trades = []
     for d, D in sessions:
         oh, ol = opening_range(D, n)
-        kk = next((i for i in range(n, last + 1) if (D[i]["c"] > oh if long else D[i]["c"] < ol)), None)
+        avg_v = sum(D[i]["v"] for i in range(n)) / float(n)
+        kk = next((i for i in range(n, last + 1) if (D[i]["c"] > oh if long else D[i]["c"] < ol)
+                   and (not vx or (avg_v > 0 and D[i]["v"] >= vx * avg_v))), None)
         if kk is None:
             continue
         e = round(D[kk]["c"], 2)
@@ -734,7 +737,8 @@ def verdict_notes(mc):
     return notes
 
 
-def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo"):
+def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo",
+                 min_volume_x=None):
     """Chart JSON text + a normalized plan -> the timemachine.json document."""
     if not 1 <= replays <= 1000000:
         raise TMError("--replays must be between 1 and 1,000,000")
@@ -786,6 +790,8 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     rule = resolve_rule(plan, entry_day)
     plan_out = {kk: v for kk, v in plan.items() if v is not None}
     if rule:
+        if min_volume_x:
+            rule["min_volume_x"] = float(min_volume_x)
         plan_out["stop_rule"] = rule["stop_rule"]
         history = history_replay(sessions, rule, last, plan["side"])
     else:
@@ -850,9 +856,11 @@ def report(doc):
                       "or_high": "opening-range high"}.get(ru["stop_rule"],
                                                            "%.2f %% from the entry" % ru.get("stop_pct", 0))
         if h["triggered"]:
-            lines.append("History: the same rule (%d-min opening range, stop at the %s, %gR target) on each of "
+            vol_words = (", breakout bar volume at least %gx the range's average" % ru["min_volume_x"]
+                         if ru.get("min_volume_x") else "")
+            lines.append("History: the same rule (%d-min opening range%s, stop at the %s, %gR target) on each of "
                          "those %d real sessions fired %d times: %d target, %d stop, %d neither. Average R %+.3f."
-                         % (ru["or_minutes"], stop_words, ru["target_r"], h["sessions"], h["triggered"],
+                         % (ru["or_minutes"], vol_words, stop_words, ru["target_r"], h["sessions"], h["triggered"],
                             h["target"], h["stop"], h["close"], h["avg_R"]))
         else:
             lines.append("History: the same rule never fired in those %d sessions." % h["sessions"])
@@ -932,7 +940,16 @@ def compute(a):
         text, source = read_offline(a.offline, plan["symbol"]), "offline"
     else:
         text, source = fetch_chart(plan["symbol"]), "yahoo"
-    return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source)
+    vx = a.min_volume_x
+    if vx is None and a.config and os.path.exists(a.config):
+        try:
+            with open(a.config, encoding="utf-8") as fh:
+                vx = (json.load(fh) or {}).get("entry_min_volume_x")
+        except ValueError as e:
+            raise TMError("%s is not valid JSON: %s" % (a.config, e))
+    if vx is not None and float(vx) <= 0:
+        raise TMError("--min-volume-x (or entry_min_volume_x in the config) must be above 0")
+    return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source, vx)
 
 
 def cmd_run(a):
@@ -988,6 +1005,10 @@ def main(argv=None):
         p.add_argument("--window", type=int, default=2, help="draw from the same time of day +- this many bars")
         p.add_argument("--until", help="end each replay at this time (default 16:00, the close)")
         p.add_argument("--offline", metavar="FILE", help="a saved Yahoo chart JSON (.json or .json.gz), no network")
+        p.add_argument("--min-volume-x", type=float,
+                       help="history only: the breakout bar needs X times the range bars' average volume "
+                            "(default: entry_min_volume_x in the config)")
+        p.add_argument("--config", default="trader/config.json")
         p.add_argument("--now", help='pretend it is this time ("2026-10-19 10:15" New York, or ISO with Z)')
 
     p = sub.add_parser("run", help="replay the plan: 10,000 simulated sessions plus the history")

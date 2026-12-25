@@ -420,6 +420,8 @@ def read_config(path):
         for k in DEFAULTS:
             if doc.get(k):
                 cfg[k] = doc[k]
+        if doc.get("entry_min_volume_x") is not None:
+            cfg["entry_min_volume_x"] = doc["entry_min_volume_x"]
     for k in DEFAULTS:
         parse_hhmm(cfg[k], k)
     return cfg
@@ -821,6 +823,8 @@ def _opts(a, cfg):
         raise EntryError("v2 plans longs only: no short entries. Watch for a buy (--side buy) instead.")
     if a.setup == "orb" and a.level is not None:
         raise EntryError("--level is for --setup level (an orb's level is its range high)")
+    if a.min_volume_x is None and cfg and cfg.get("entry_min_volume_x") is not None:
+        a.min_volume_x = float(cfg["entry_min_volume_x"])
     if a.min_volume_x is not None and a.min_volume_x <= 0:
         raise EntryError("--min-volume-x must be above 0")
     if a.level is not None and a.level <= 0:
